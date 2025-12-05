@@ -1,0 +1,948 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SmartCloset - Gợi ý Trang phục AI</title>
+    <!-- Tải Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Cấu hình Font Inter và CSS tùy chỉnh -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6;
+        }
+        /* Đảm bảo menu di động không bị giật và sử dụng class .open */
+        #mobile-menu {
+            transition: max-height 0.3s ease-in-out;
+            overflow: hidden;
+            max-height: 0;
+        }
+        #mobile-menu.open {
+            max-height: 500px; /* Giá trị đủ lớn */
+        }
+    </style>
+</head>
+<body class="min-h-screen flex items-center justify-center p-4">
+
+    <!-- Container chính của ứng dụng -->
+    <div id="app-container" class="w-full max-w-4xl bg-white shadow-2xl rounded-xl overflow-hidden min-h-[80vh]">
+
+        <!-- Tiêu đề và Thanh điều hướng -->
+        <header id="header" class="p-4 bg-indigo-600 text-white shadow-lg flex justify-between items-center sticky top-0 z-10">
+            <h1 class="text-2xl font-bold tracking-tight">SmartCloset AI</h1>
+            <nav id="navbar" class="hidden md:flex space-x-4 text-sm font-medium">
+                <!-- Các nút điều hướng sẽ được thêm vào bằng JS sau khi đăng nhập -->
+            </nav>
+            <button id="mobile-menu-toggle" class="md:hidden p-2 rounded-lg hover:bg-indigo-700 transition">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path id="mobile-menu-icon" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16m-7 6h7" />
+                </svg>
+            </button>
+        </header>
+
+        <!-- Menu di động (ẩn ban đầu) -->
+        <div id="mobile-menu" class="md:hidden bg-indigo-500 text-white shadow-md transition-all duration-300">
+            <!-- Các nút menu di động sẽ được thêm vào bằng JS -->
+        </div>
+
+        <!-- Nội dung chính của các trang -->
+        <main id="content" class="p-6">
+            <!-- Nội dung của trang Login, Home, Wardrobe sẽ được render tại đây -->
+            <div id="loading-initial" class="flex flex-col items-center justify-center h-64">
+                <div class="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+                <p class="mt-4 text-gray-600">Đang tải ứng dụng...</p>
+            </div>
+        </main>
+    </div>
+
+    <!-- Firebase và Thư viện cần thiết -->
+    <script type="module">
+        // Firebase Imports (Sử dụng phiên bản 11.6.1 ổn định)
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { 
+            getAuth, 
+            signInAnonymously, 
+            signInWithCustomToken, 
+            onAuthStateChanged,
+            signOut
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { 
+            getFirestore, 
+            doc, 
+            addDoc, 
+            onSnapshot, 
+            collection, 
+            deleteDoc,
+            serverTimestamp
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        // =========================================================================================
+        // !!! CẤU HÌNH API KEYS VÀ FIREBASE - ĐÃ CẬP NHẬT TỪ DỮ LIỆU CỦA NGƯỜI DÙNG !!!
+        // =========================================================================================
+        const GEMINI_API_KEY_INPUT = "AIzaSyB6aLwlDH3VuhOaFRFOYURS1xrvCnnC2Wg"; 
+        // FIX: Sử dụng biến __api_key toàn cục của Canvas nếu nó tồn tại (ưu tiên)
+        const apiKey = window.__api_key || GEMINI_API_KEY_INPUT || ""; 
+        const GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent";
+
+        const OPENWEATHER_API_KEY = "d444ab767277d9fc00ec9a3ac25ce59b"; 
+        const OPENWEATHER_API_URL = "https://api.openweathermap.org/data/2.5/weather";
+
+        const USER_FIREBASE_CONFIG = {
+            apiKey: "AIzaSyD0qwTkJympYiQIKXIEbwsWgHutScjWyzY",
+            authDomain: "smartclose-de833.firebaseapp.com",
+            projectId: "smartclose-de833",
+            storageBucket: "smartclose-de833.firebasestorage.app",
+            messagingSenderId: "770307349630",
+            appId: "1:770307349630:web:76a27db19eae00d0f24c2f",
+            measurementId: "G-G15HE7NKMN"
+        };
+        // =========================================================================================
+
+
+        const appId = window.__app_id || USER_FIREBASE_CONFIG.projectId;
+        const canvasFirebaseConfig = JSON.parse(window.__firebase_config || '{}');
+
+        // Quyết định dùng cấu hình nào
+        const IS_USER_CONFIG_VALID = USER_FIREBASE_CONFIG.projectId === "smartclose-de833";
+        const firebaseConfig = IS_USER_CONFIG_VALID 
+            ? USER_FIREBASE_CONFIG 
+            : canvasFirebaseConfig;
+        
+        let app = null;
+        let auth = null;
+        let db = null;
+        let userId = null;
+        let isAuthReady = false;
+        let isMockMode = false; 
+
+        let wardrobeData = []; 
+        let currentView = 'login'; 
+        let currentCity = localStorage.getItem('smartClosetCity') || "Hanoi, VN"; 
+        let currentWeatherData = null; 
+        
+        let globalState = {
+            userName: localStorage.getItem('smartClosetUserName') || 'Người dùng mới',
+            userEvent: localStorage.getItem('smartClosetUserEvent') || "Đi làm văn phòng và sau đó đi ăn tối với bạn bè.", 
+            userGender: localStorage.getItem('smartClosetUserGender') || 'Nữ',
+            userAge: localStorage.getItem('smartClosetUserAge') || 25,
+        };
+
+
+        const contentDiv = document.getElementById('content');
+        const navbar = document.getElementById('navbar');
+        const mobileMenu = document.getElementById('mobile-menu');
+        const mobileMenuToggle = document.getElementById('mobile-menu-toggle');
+        
+        // Dữ liệu mô phỏng
+        const MOCK_WARDROBE_DATA = [
+            { id: 'mock-1', name: 'Áo Blouse Trắng', type: 'top', color: 'trắng', tags: ['formal', 'basic'], temp_suit: ['hot', 'cold'], imageUrl: 'https://placehold.co/400x300/e0e7ff/4f46e5?text=Blouse+Trang' },
+            { id: 'mock-2', name: 'Quần Jeans Dáng Suông', type: 'bottom', color: 'xanh denim', tags: ['casual', 'street'], temp_suit: ['hot', 'cold'], imageUrl: 'https://placehold.co/400x300/e0e7ff/4f46e5?text=Jeans+Suong' },
+            { id: 'mock-3', name: 'Áo Khoác Blazer Đen', type: 'outerwear', color: 'đen', tags: ['formal', 'cold'], temp_suit: ['cold'], imageUrl: 'https://placehold.co/400x300/e0e7ff/4f46e5?text=Blazer+Den' },
+            { id: 'mock-4', name: 'Giày Thể Thao Trắng', type: 'shoes', color: 'trắng', tags: ['sport', 'casual'], temp_suit: ['hot', 'cold'], imageUrl: 'https://placehold.co/400x300/e0e7ff/4f46e5?text=Giay+The+Thao' },
+        ];
+
+
+        // --- HÀM TIỆN ÍCH FIREBASE ---
+        const initFirebase = async () => {
+            // Kiểm tra chế độ mô phỏng
+            if (!IS_USER_CONFIG_VALID && Object.keys(canvasFirebaseConfig).length === 0) {
+                console.warn("Không tìm thấy cấu hình Firebase. Sử dụng xác thực mô phỏng.");
+                isMockMode = true;
+                showMessage("Đang ở chế độ mô phỏng (Dữ liệu không được lưu).", 'error');
+                
+                auth = { currentUser: { uid: 'simulated_user', signOut: () => {} }, signOut: () => { 
+                     userId = null; 
+                     isAuthReady = true; 
+                     wardrobeData = []; 
+                     renderApp();
+                 } 
+                }; 
+                db = { isMock: true }; 
+                isAuthReady = true;
+                userId = 'simulated_user';
+                wardrobeData = MOCK_WARDROBE_DATA; 
+                
+                if (currentView === 'login') currentView = 'home'; 
+                renderApp();
+                return;
+            }
+            
+            try {
+                // Khởi tạo Firebase App, Firestore và Auth (Chế độ thật)
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app); 
+                auth = getAuth(app);
+            } catch (e) {
+                console.error("Lỗi khi khởi tạo Firebase:", e);
+                showMessage("Lỗi cấu hình Firebase. Vui lòng kiểm tra console.", 'error');
+                return;
+            }
+            
+            // Theo dõi trạng thái xác thực và cập nhật global state
+            onAuthStateChanged(auth, (user) => {
+                if (user) {
+                    userId = user.uid;
+                    isAuthReady = true;
+                    if (currentView === 'login') {
+                        currentView = 'home';
+                    }
+                    setupDataListener();
+                } else {
+                    userId = null;
+                    isAuthReady = true;
+                    if(currentView !== 'logout') currentView = 'login'; 
+                    wardrobeData = []; 
+                }
+                renderApp();
+            });
+
+            // Tự động thử đăng nhập ẩn danh/Custom Token khi khởi động
+            try {
+                const initialAuthToken = window.__initial_auth_token || null;
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else if (!auth.currentUser) {
+                    await signInAnonymously(auth); 
+                }
+            } catch (error) {
+                console.error("Lỗi khi xác thực Firebase ban đầu:", error);
+            }
+        };
+
+        // --- LẮNG NGHE DỮ LIỆU TỦ ĐỒ (FIRESTORE) ---
+        const setupDataListener = () => {
+            if (isMockMode) return; 
+
+            if (!db || !userId) {
+                console.warn("Firestore hoặc UserID chưa sẵn sàng cho Listener. Bỏ qua lắng nghe.");
+                return;
+            }
+
+            const wardrobeCollectionRef = collection(db, `artifacts/${appId}/users/${userId}/wardrobe`);
+            
+            return onSnapshot(wardrobeCollectionRef, (snapshot) => {
+                wardrobeData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                
+                if (currentView === 'wardrobe') {
+                    renderWardrobeView();
+                } else if (currentView === 'home') {
+                    const itemCounter = document.getElementById('item-counter');
+                    if(itemCounter) itemCounter.textContent = wardrobeData.length;
+                }
+            }, (error) => {
+                console.error("Lỗi khi lắng nghe tủ đồ:", error);
+                showMessage("Lỗi kết nối database: " + error.message, 'error');
+            });
+        };
+
+        // --- LƯU MÓN ĐỒ VÀO FIRESTORE (Hoặc Mock) ---
+        const saveClothingItem = async (item) => {
+            const newItem = {
+                ...item,
+                userId: userId,
+                createdAt: isMockMode ? new Date().toISOString() : serverTimestamp()
+            };
+
+            // FIX: Đảm bảo mock mode hoạt động khi Auth thất bại.
+            if (isMockMode || (userId && userId.includes('temp_local_user'))) {
+                newItem.id = `temp-${Date.now()}`;
+                wardrobeData.push(newItem);
+                showMessage("Đã thêm món đồ thành công (Lưu Tạm thời/Local). Vui lòng sửa lỗi Firebase để lưu vĩnh viễn.", 'success');
+                setView('wardrobe');
+                return true;
+            }
+
+            // Chế độ thật (Yêu cầu Firebase/Auth thành công)
+            try {
+                if (!db || !userId) {
+                    throw new Error("Firestore DB hoặc UserID chưa sẵn sàng. Vui lòng thử đăng nhập lại.");
+                }
+
+                const wardrobeCollectionRef = collection(db, `artifacts/${appId}/users/${userId}/wardrobe`);
+                await addDoc(wardrobeCollectionRef, newItem);
+                showMessage("Đã thêm món đồ vào tủ thành công!", 'success');
+                setView('wardrobe');
+                return true;
+
+            } catch (e) {
+                console.error("Lỗi khi thêm món đồ: ", e);
+                // Cải thiện hiển thị lỗi Firestore
+                showMessage(`LỖI LƯU TỦ ĐỒ: ${e.message}. Vui lòng kiểm tra Security Rules.`, 'error');
+                return false;
+            }
+        };
+        
+        // --- XÓA MÓN ĐỒ KHỎI FIRESTORE (Hoặc Mock) ---
+        const deleteClothingItem = async (itemId) => {
+            if (!isAuthReady || !userId) return showMessage("Lỗi xác thực hoặc Database chưa sẵn sàng.", 'error');
+
+            if (isMockMode || userId.includes('temp_local_user')) {
+                wardrobeData = wardrobeData.filter(item => item.id !== itemId);
+                showMessage("Đã xóa món đồ thành công (Chế độ mô phỏng/Tạm thời).", 'success');
+                renderWardrobeView(); 
+                return;
+            }
+
+            try {
+                const itemDocRef = doc(db, `artifacts/${appId}/users/${userId}/wardrobe`, itemId);
+                await deleteDoc(itemDocRef);
+                showMessage("Đã xóa món đồ thành công.", 'success');
+            } catch (e) {
+                console.error("Lỗi khi xóa món đồ: ", e);
+                showMessage("LỖI XÓA TỦ ĐỒ: Không thể xóa món đồ. Vui lòng kiểm tra Security Rules.", 'error');
+            }
+        };
+
+        // --- LẤY DỮ LIỆU THỜI TIẾT THẬT (OPENWEATHERMAP) ---
+        const fetchRealWeather = async (city) => {
+            const isMock = OPENWEATHER_API_KEY === "YOUR_OPENWEATHERMAP_API_KEY" || !OPENWEATHER_API_KEY;
+            
+            if (isMock) {
+                 return {
+                    city: `${city} (Mô phỏng)`,
+                    currentWeather: "Trời hơi lạnh, có mây và gió nhẹ.",
+                    temperature: "18°C",
+                    icon: "🌥️"
+                };
+            }
+            
+            const url = `${OPENWEATHER_API_URL}?q=${city}&appid=${OPENWEATHER_API_KEY}&units=metric&lang=vi`;
+
+            try {
+                const response = await fetch(url);
+                if (!response.ok) {
+                    const errorData = await response.json();
+                    throw new Error(errorData.message || `Không thể lấy dữ liệu thời tiết (${response.statusText}).`);
+                }
+                const data = await response.json();
+
+                const weatherCode = data.weather[0].icon;
+                let iconEmoji;
+
+                // Simple Icon Mapping
+                if (weatherCode.includes('01')) iconEmoji = '☀️'; 
+                else if (weatherCode.includes('02') || weatherCode.includes('03')) iconEmoji = '🌤️'; 
+                else if (weatherCode.includes('04')) iconEmoji = '☁️'; 
+                else if (weatherCode.includes('09') || weatherCode.includes('10')) iconEmoji = '🌧️'; 
+                else if (weatherCode.includes('11')) iconEmoji = '🌩️'; 
+                else if (weatherCode.includes('13')) iconEmoji = '🌨️'; 
+                else iconEmoji = '🌫️'; 
+
+                return {
+                    city: data.name,
+                    currentWeather: data.weather[0].description.charAt(0).toUpperCase() + data.weather[0].description.slice(1),
+                    temperature: `${Math.round(data.main.temp)}°C`,
+                    icon: iconEmoji
+                };
+
+            } catch (error) {
+                console.error("Lỗi khi tải thời tiết:", error);
+                return {
+                    city: `${city} (Lỗi API)`,
+                    currentWeather: `LỖI API THỜI TIẾT: ${error.message}`,
+                    temperature: "N/A",
+                    icon: "❓"
+                };
+            }
+        };
+
+
+        // --- GỌI AI (GEMINI API) ĐỂ GỢI Ý OUTFIT ---
+        const getOutfitSuggestion = async (userData, weatherInfo) => {
+            // FIX: Đảm bảo sử dụng khóa API có sẵn (ưu tiên window.__api_key)
+            const finalApiKey = window.__api_key || apiKey;
+            
+            if (!finalApiKey) {
+                showMessage("LỖI CẤU HÌNH: Thiếu Gemini API Key.", 'error');
+                return;
+            }
+
+            const loadingIndicator = document.getElementById('ai-suggestion-result');
+            const generateBtn = document.getElementById('generate-outfit-btn');
+
+            generateBtn.disabled = true;
+            generateBtn.innerHTML = '<div class="flex items-center space-x-2"><div class="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div><span>AI đang phân tích...</span></div>';
+            
+            const availableItems = wardrobeData.map(item => 
+                `${item.name} (${item.type}, ${item.color}, tags: ${item.tags.join(', ')})`
+            ).join('; ');
+
+            const systemPrompt = `Bạn là một nhà tạo mẫu cá nhân AI (SmartCloset) chuyên nghiệp. Nhiệm vụ của bạn là dựa trên thông tin thời tiết, sự kiện và tủ đồ có sẵn của người dùng để đưa ra 2 GỢI Ý TRANG PHỤC TOÀN DIỆN và THỜI TRANG. Hãy giữ gợi ý ngắn gọn, phong cách và chuyên nghiệp. KHÔNG sử dụng Markdown. Chỉ sử dụng HTML <br> để xuống dòng.`;
+            
+            const userQuery = `
+                Dựa trên thông tin sau, hãy đưa ra 2 gợi ý outfit:
+                1. Thông tin người dùng: Giới tính: ${userData.gender}, Tuổi: ${userData.age}
+                2. Môi trường: Thời tiết: ${weatherInfo.currentWeather} (${weatherInfo.temperature}), Sự kiện/Tình huống: ${userData.event}
+                3. Tủ đồ hiện có: ${availableItems || 'Tủ đồ đang trống (hãy gợi ý trang phục có thể mua).'}.
+                
+                Định dạng gợi ý:
+                **Gợi ý 1 (Casual/Hàng ngày):** [Mô tả outfit, ưu tiên món đồ có sẵn trong tủ]
+                **Gợi ý 2 (Thời trang/Đặc biệt):** [Mô tả outfit, ưu tiên món đồ có sẵn trong tủ]
+            `;
+
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                tools: [{ "google_search": {} }], 
+                systemInstruction: { // FIX: Đưa systemInstruction ra ngoài config
+                    parts: [{ text: systemPrompt }]
+                },
+                // Removed config object here if it only contained systemInstruction
+            };
+
+            const maxRetries = 3;
+            for (let attempt = 0; attempt < maxRetries; attempt++) {
+                try {
+                    const response = await fetch(`${GEMINI_API_URL}?key=${finalApiKey}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+                    
+                    if (!response.ok) {
+                        const errorBody = await response.text();
+                        console.error("Lỗi API Gemini HTTP:", response.status, errorBody);
+                        // Ném lỗi để thử lại
+                        throw new Error(`HTTP error! status: ${response.status}. Chi tiết: ${errorBody.substring(0, 50)}...`);
+                    }
+
+                    const result = await response.json();
+                    const text = result.candidates?.[0]?.content?.parts?.[0]?.text || "Không thể tạo gợi ý. Vui lòng thử lại.";
+                    
+                    loadingIndicator.innerHTML = `
+                        <div class="space-y-4">
+                            <div class="p-4 bg-indigo-50 border border-indigo-200 rounded-lg shadow-inner">
+                                <h3 class="text-lg font-semibold text-indigo-700 mb-2 flex items-center">
+                                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-2" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 2a8 8 0 100 16A8 8 0 0010 2zm1 11a1 1 0 10-2 0v-2a1 1 0 102 0v2zm0-7a1 1 0 10-2 0v3a1 1 0 102 0V6z" clip-rule="evenodd" /></svg>
+                                    Kết quả phân tích từ AI:
+                                </h3>
+                                <div class="text-gray-700">${text.replace(/\n/g, '<br>')}</div>
+                            </div>
+                        </div>
+                    `;
+                    generateBtn.disabled = false;
+                    generateBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-2" viewBox="0 0 20 20" fill="currentColor"><path d="M10 12a2 2 0 100-4 2 2 0 000 4z" /><path fill-rule="evenodd" d="M.458 10C1.732 5.943 5.522 3 10 3s8.268 2.943 9.542 7c-1.274 4.057-5.064 7-9.542 7S1.732 14.057.458 10zM14 10a4 4 0 11-8 0 4 4 0 018 0z" clip-rule="evenodd" /></svg>Gợi ý Tủ đồ của tôi';
+                    return; 
+                } catch (error) {
+                    console.error(`Lỗi khi gọi API Gemini (Thử lại ${attempt + 1}/${maxRetries}):`, error);
+                    if (attempt < maxRetries - 1) {
+                        await new Promise(resolve => setTimeout(resolve, Math.pow(2, attempt) * 1000)); 
+                    }
+                }
+            }
+            // Thất bại sau nhiều lần thử
+            loadingIndicator.innerHTML = '<p class="text-red-500 font-medium">LỖI HỆ THỐNG: Không thể kết nối với dịch vụ AI gợi ý trang phục. Vui lòng kiểm tra Console (F12) để xem chi tiết lỗi API.</p>';
+            generateBtn.disabled = false;
+            generateBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-2" viewBox="0 0 20 20" fill="currentColor"><path d="M10 12a2 2 0 100-4 2 2 0 000 4z" /><path fill-rule="evenodd" d="M.458 10C1.732 5.943 5.522 3 10 3s8.268 2.943 9.542 7c-1.274 4.057-5.064 7-9.542 7S1.732 14.057.458 10zM14 10a4 4 0 11-8 0 4 4 0 018 0z" clip-rule="evenodd" /></svg>Gợi ý Tủ đồ của tôi';
+        };
+
+
+        // --- CHUYỂN ĐỔI GIAO DIỆN VÀ RENDER VIEW ---
+        const setView = (viewName) => {
+            currentView = viewName;
+            renderApp();
+        };
+
+        const renderNavBar = (isAuthenticated) => {
+            navbar.innerHTML = '';
+            mobileMenu.innerHTML = '';
+            
+            if (isAuthenticated) {
+                const navItems = [
+                    { name: "Trang chủ", view: 'home' },
+                    { name: "Thêm đồ mới", view: 'addItem' },
+                    { name: "Tủ đồ của tôi", view: 'wardrobe' },
+                    { name: "Đăng xuất", view: 'logout' }
+                ];
+                
+                navItems.forEach(item => {
+                    // Desktop Nav
+                    const desktopBtn = document.createElement('button');
+                    desktopBtn.className = `p-2 rounded-lg transition ${currentView === item.view ? 'bg-indigo-700 font-bold' : 'hover:bg-indigo-500'}`;
+                    desktopBtn.textContent = item.name;
+                    desktopBtn.onclick = () => setView(item.view);
+                    navbar.appendChild(desktopBtn);
+
+                    // Mobile Nav
+                    const mobileBtn = document.createElement('button');
+                    mobileBtn.className = `w-full text-left p-3 hover:bg-indigo-600 transition`;
+                    mobileBtn.textContent = item.name;
+                    mobileBtn.onclick = () => { setView(item.view); mobileMenu.classList.remove('open'); }; 
+                    mobileMenu.appendChild(mobileBtn);
+                });
+            }
+        };
+
+        // Hàm hiển thị thông báo tùy chỉnh
+        const showMessage = (message, type = 'info') => {
+            const container = document.getElementById('app-container');
+            const msgDiv = document.createElement('div');
+            msgDiv.className = `fixed bottom-4 right-4 p-4 rounded-lg shadow-xl text-white font-medium z-50 transition-all duration-300 transform translate-y-0 ${
+                type === 'success' ? 'bg-green-500' : type === 'error' ? 'bg-red-500' : 'bg-blue-500'
+            }`;
+            msgDiv.textContent = message;
+            container.appendChild(msgDiv);
+            
+            setTimeout(() => {
+                msgDiv.classList.add('translate-y-20', 'opacity-0');
+                msgDiv.addEventListener('transitionend', () => msgDiv.remove());
+            }, 3000);
+        };
+        
+        // Toggle menu di động
+        mobileMenuToggle.onclick = () => {
+            mobileMenu.classList.toggle('open');
+        };
+
+        // --- RENDER CÁC TRANG ---
+
+        const renderLoginView = () => {
+            contentDiv.innerHTML = `
+                <div class="max-w-md mx-auto p-8 bg-gray-50 rounded-xl shadow-lg mt-10">
+                    <h2 class="text-3xl font-extrabold text-gray-900 text-center mb-6">Đăng Nhập SmartCloset</h2>
+                    <p class="text-center text-sm text-gray-600 mb-8">Sử dụng tài khoản Canvas của bạn. Tên hiển thị sẽ được dùng để cá nhân hóa.</p>
+                    <form id="login-form" class="space-y-6">
+                        <div>
+                            <label for="username" class="block text-sm font-medium text-gray-700">Tên Hiển Thị (Dùng để cá nhân hóa)</label>
+                            <input id="username" name="username" type="text" required class="mt-1 block w-full px-4 py-2 border border-gray-300 rounded-lg shadow-sm focus:ring-indigo-500 focus:border-indigo-500 transition duration-150" placeholder="Ví dụ: Anh Dũng (25 tuổi, Nam)" value="${globalState.userName === 'Người dùng mới' ? '' : globalState.userName}">
+                        </div>
+                        <div>
+                            <label for="password" class="block text-sm font-medium text-gray-700">Mật khẩu (Mô phỏng)</label>
+                            <input id="password" name="password" type="password" required class="mt-1 block w-full px-4 py-2 border border-gray-300 rounded-lg shadow-sm focus:ring-indigo-500 focus:border-indigo-500 transition duration-150" value="123456">
+                        </div>
+                        <button type="submit" id="login-submit-btn" class="w-full flex justify-center py-3 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 transition duration-150">
+                            Đăng Nhập
+                        </button>
+                    </form>
+                </div>
+            `;
+            
+            document.getElementById('login-form').onsubmit = async (e) => {
+                e.preventDefault();
+                const username = document.getElementById('username').value.trim();
+                const loginBtn = document.getElementById('login-submit-btn');
+
+                if (!username) {
+                    showMessage("Vui lòng nhập Tên Hiển Thị.", 'error');
+                    return;
+                }
+                
+                loginBtn.disabled = true;
+                loginBtn.innerHTML = '<div class="animate-spin rounded-full h-5 w-5 border-b-2 border-white"></div>';
+                
+                globalState.userName = username;
+                localStorage.setItem('smartClosetUserName', username); 
+                
+                showMessage(`Chào mừng, ${username}! Đang chờ xác thực...`, 'info');
+                
+                // THÊM LOGIC DỰ PHÒNG (Force-skip) SAU KHI ĐĂNG NHẬP
+                setTimeout(() => {
+                    // Nếu sau 1000ms mà Firebase Auth vẫn chưa kích hoạt onAuthStateChanged (userId vẫn null), 
+                    // ta giả định Auth lỗi và chuyển sang chế độ Mô phỏng tạm thời.
+                    if (!userId) {
+                         // Force set isAuthReady và userId để chuyển sang home view
+                         isAuthReady = true;
+                         // Đảm bảo chế độ Mock được kích hoạt trong trường hợp này
+                         if (app === null) isMockMode = true; 
+                         userId = 'temp_local_user_' + Date.now(); // Gán userId tạm thời
+                         showMessage("Xác thực Firebase chậm/thất bại. Chuyển sang chế độ Local/Tạm thời.", 'info');
+                         setView('home'); 
+                    }
+                    // Reset nút sau khi chuyển view
+                    loginBtn.disabled = false;
+                    loginBtn.textContent = 'Đăng Nhập';
+                }, 1000); // Rút ngắn thời gian chờ xuống 1 giây
+            };
+        };
+
+        const renderHomeView = async () => {
+            if (!isAuthReady || !userId) {
+                return contentDiv.innerHTML = '<p class="text-center text-red-500 mt-10">Đang chờ xác thực Firebase hoặc User ID...</p>';
+            }
+
+            const userDisplayName = globalState.userName;
+            const userGender = globalState.userGender;
+            const userAge = globalState.userAge;
+            const mockEvent = globalState.userEvent;
+
+            // HTML hiển thị Loading
+            const loadingWeatherHTML = `
+                <div class="bg-blue-50 p-5 rounded-xl shadow-md border-l-4 border-indigo-600 flex items-center justify-center">
+                    <div class="animate-pulse flex items-center">
+                        <div class="h-6 w-6 bg-indigo-300 rounded-full mr-3"></div>
+                        <div class="h-4 bg-indigo-300 rounded w-3/4"></div>
+                    </div>
+                </div>
+                <div class="bg-purple-50 p-5 rounded-xl shadow-md border-l-4 border-purple-600">
+                    <h3 class="text-xl font-semibold text-purple-700 mb-2 flex items-center">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-2" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M6 2a1 1 0 00-1 1v1H4a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V6a2 2 0 00-2-2h-1V3a1 1 0 10-2 0v1H7V3a1 1 0 00-1-1zm0 5a1 1 0 000 2h8a1 1 0 100-2H6z" clip-rule="evenodd" /></svg>
+                        Sự Kiện/Tình Huống
+                    </h3>
+                    <p class="text-gray-700">${mockEvent}</p>
+                </div>
+            `;
+            
+            // Render khung chính và trạng thái loading
+            const isWeatherMock = OPENWEATHER_API_KEY === "YOUR_OPENWEATHERMAP_API_KEY";
+            
+            contentDiv.innerHTML = `
+                <div class="space-y-8">
+                    <h2 class="text-3xl font-bold text-gray-800">Chào mừng, ${userDisplayName}! 👋</h2>
+                    <p class="text-gray-600">ID của bạn: <span class="text-xs font-mono bg-gray-100 p-1 rounded">${userId}</span></p>
+
+                    <!-- Thông tin Môi trường (Weather Input & Display) -->
+                    <div class="space-y-4">
+                        <div class="flex flex-col md:flex-row gap-2 items-end">
+                            <div class="flex-grow">
+                                <label for="city_input" class="block text-sm font-medium text-gray-700">Thành phố hiện tại</label>
+                                <input type="text" id="city_input" value="${currentCity}" class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm" placeholder="Ví dụ: Hanoi, VN">
+                            </div>
+                            <button id="fetch-weather-btn" class="w-full md:w-auto flex items-center justify-center py-2 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-indigo-500 hover:bg-indigo-600 transition">
+                                Cập nhật Thời tiết
+                            </button>
+                        </div>
+                        <div id="weather-api-warning" class="text-sm p-3 rounded-lg border 
+                            ${isWeatherMock ? 'bg-yellow-100 text-yellow-800 border-yellow-300' : 'bg-green-100 text-green-800 border-green-300'}">
+                            ${isWeatherMock ? '⚠️ Cảnh báo: Bạn đang sử dụng dữ liệu thời tiết MÔ PHỎNG.' : '✅ **Thông báo:** Đang sử dụng dữ liệu thời tiết **THỰC TẾ** (OpenWeatherMap API).'}
+                        </div>
+                        <div class="grid md:grid-cols-2 gap-4" id="weather-info-container">
+                            ${loadingWeatherHTML}
+                        </div>
+                    </div>
+
+                    <!-- Khu vực Gợi ý Outfit AI -->
+                    <div class="bg-white p-6 rounded-xl shadow-2xl border border-gray-200">
+                        <h3 class="text-2xl font-bold text-gray-800 mb-4">Gợi Ý Outfit Cá Nhân Hóa</h3>
+                        <p class="text-sm text-gray-500 mb-4">AI sẽ xem xét tủ đồ của bạn (hiện có <span id="item-counter">${wardrobeData.length}</span> món), thời tiết, và sự kiện để đưa ra gợi ý tốt nhất.</p>
+                        
+                        <!-- Form Cấu hình gợi ý -->
+                        <form id="ai-config-form" class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+                            <div>
+                                <label for="user_gender" class="block text-sm font-medium text-gray-700">Giới tính</label>
+                                <select id="user_gender" class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm">
+                                    <option value="Nam" ${userGender === 'Nam' ? 'selected' : ''}>Nam</option>
+                                    <option value="Nữ" ${userGender === 'Nữ' ? 'selected' : ''}>Nữ</option>
+                                    <option value="Khác" ${userGender === 'Khác' ? 'selected' : ''}>Khác</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label for="user_age" class="block text-sm font-medium text-gray-700">Tuổi</label>
+                                <input type="number" id="user_age" value="${userAge}" min="10" class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm">
+                            </div>
+                            <div>
+                                <label for="user_event" class="block text-sm font-medium text-gray-700">Sự kiện/Tình huống</label>
+                                <input type="text" id="user_event" value="${mockEvent}" class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm" placeholder="Ví dụ: Đi chơi cuối tuần, họp mặt công ty">
+                            </div>
+                        </form>
+
+                        <button id="generate-outfit-btn" class="w-full md:w-auto flex items-center justify-center py-2 px-6 border border-transparent rounded-lg shadow-md text-base font-medium text-white bg-green-600 hover:bg-green-700 transition duration-150">
+                            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-2" viewBox="0 0 20 20" fill="currentColor"><path d="M10 12a2 2 0 100-4 2 2 0 000 4z" /><path fill-rule="evenodd" d="M.458 10C1.732 5.943 5.522 3 10 3s8.268 2.943 9.542 7c-1.274 4.057-5.064 7-9.542 7S1.732 14.057.458 10zM14 10a4 4 0 11-8 0 4 4 0 018 0z" clip-rule="evenodd" /></svg>
+                            Gợi ý Tủ đồ của tôi
+                        </button>
+                        
+                        <!-- Kết quả gợi ý -->
+                        <div id="ai-suggestion-result" class="mt-6">
+                            <p class="text-gray-500 italic">Nhấn nút trên để nhận gợi ý outfit cá nhân hóa từ AI!</p>
+                        </div>
+                    </div>
+                </div>
+            `;
+            
+            const weatherInfoContainer = document.getElementById('weather-info-container');
+            const cityInput = document.getElementById('city_input');
+            const fetchWeatherBtn = document.getElementById('fetch-weather-btn');
+            const userEventInput = document.getElementById('user_event');
+            const userGenderSelect = document.getElementById('user_gender');
+            const userAgeInput = document.getElementById('user_age');
+
+
+            // Hàm con để render dữ liệu thời tiết thực
+            const updateWeatherDisplay = (data) => {
+                currentWeatherData = data; 
+                weatherInfoContainer.innerHTML = `
+                    <div class="bg-blue-50 p-5 rounded-xl shadow-md border-l-4 border-indigo-600">
+                        <h3 class="text-xl font-semibold text-indigo-700 mb-2 flex items-center">
+                            <span class="text-2xl mr-2">${data.icon}</span> Thời Tiết Hiện Tại (${data.city})
+                        </h3>
+                        <p class="text-gray-700"><strong>Nhiệt độ:</strong> ${data.temperature}</p>
+                        <p class="text-gray-700"><strong>Tình trạng:</strong> ${data.currentWeather}</p>
+                    </div>
+                    <div class="bg-purple-50 p-5 rounded-xl shadow-md border-l-4 border-purple-600">
+                        <h3 class="text-xl font-semibold text-purple-700 mb-2 flex items-center">
+                            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-2" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M6 2a1 1 0 00-1 1v1H4a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V6a2 2 0 00-2-2h-1V3a1 1 0 10-2 0v1H7V3a1 1 0 00-1-1zm0 5a1 1 0 000 2h8a1 1 0 100-2H6z" clip-rule="evenodd" /></svg>
+                            Sự Kiện/Tình Huống
+                        </h3>
+                        <p class="text-gray-700">${globalState.userEvent}</p>
+                    </div>
+                `;
+            };
+
+            const loadWeather = async (city) => {
+                if(!city) {
+                    showMessage("Vui lòng nhập tên thành phố.", 'error');
+                    return;
+                }
+
+                fetchWeatherBtn.disabled = true;
+                fetchWeatherBtn.innerHTML = '<div class="flex items-center space-x-2"><div class="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div><span>Đang tải...</span></div>';
+                
+                weatherInfoContainer.innerHTML = loadingWeatherHTML; 
+                
+                const data = await fetchRealWeather(city);
+                updateWeatherDisplay(data);
+
+                fetchWeatherBtn.disabled = false;
+                fetchWeatherBtn.textContent = 'Cập nhật Thời tiết';
+                currentCity = city; 
+                localStorage.setItem('smartClosetCity', city);
+            };
+            
+            // Xử lý sự kiện cập nhật thời tiết
+            fetchWeatherBtn.onclick = () => {
+                loadWeather(cityInput.value);
+            };
+
+            // Lưu sự kiện khi thay đổi
+            userEventInput.onchange = (e) => {
+                globalState.userEvent = e.target.value;
+                localStorage.setItem('smartClosetUserEvent', e.target.value);
+            };
+
+            // Lưu giới tính và tuổi
+            userGenderSelect.onchange = (e) => {
+                globalState.userGender = e.target.value;
+                localStorage.setItem('smartClosetUserGender', e.target.value);
+            };
+            userAgeInput.onchange = (e) => {
+                globalState.userAge = e.target.value;
+                localStorage.setItem('smartClosetUserAge', e.target.value);
+            };
+
+
+            // Tải thời tiết lần đầu tiên hoặc nếu dữ liệu trống
+            if (!currentWeatherData || currentWeatherData.temperature === 'N/A') {
+                await loadWeather(currentCity);
+            } else {
+                updateWeatherDisplay(currentWeatherData);
+            }
+
+            // Click handler cho nút Gợi ý
+            document.getElementById('generate-outfit-btn').onclick = () => {
+                if (!currentWeatherData || currentWeatherData.temperature === 'N/A') {
+                    showMessage("Không thể gợi ý: Vui lòng cập nhật thời tiết hợp lệ trước.", 'error');
+                    return;
+                }
+                const userData = {
+                    gender: userGenderSelect.value,
+                    age: userAgeInput.value,
+                    event: userEventInput.value,
+                };
+                getOutfitSuggestion(userData, currentWeatherData);
+            };
+        };
+
+        const renderAddItemView = () => {
+            if (!isAuthReady || !userId) {
+                return contentDiv.innerHTML = `
+                    <div class="max-w-md mx-auto p-8 bg-yellow-50 rounded-xl shadow-lg mt-20 text-center border-l-4 border-yellow-500">
+                        <h2 class="text-2xl font-bold text-yellow-800 mb-4">Đang Chờ Kết Nối</h2>
+                        <p class="text-gray-600 mb-4">Vui lòng đợi quá trình xác thực hoàn tất hoặc <button onclick="setView('login')" class="text-indigo-600 hover:underline font-medium">Đăng nhập</button> để sử dụng chức năng này.</p>
+                        <div class="flex justify-center">
+                            <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-yellow-800"></div>
+                        </div>
+                    </div>
+                `;
+            }
+            
+            contentDiv.innerHTML = `
+                <div class="max-w-xl mx-auto p-8 bg-white rounded-xl shadow-2xl border border-indigo-100">
+                    <h2 class="text-3xl font-bold text-indigo-700 mb-6 text-center">Thêm Món Đồ Mới vào Tủ</h2>
+                    <p class="text-sm text-gray-500 mb-6">Bạn cần nhập các thông tin chi tiết này để AI có thể gợi ý chính xác hơn.</p>
+                    ${isMockMode ? `
+                        <div class="p-3 mb-4 bg-red-100 text-red-800 rounded-lg border border-red-300">
+                            ⚠️ Chế độ **Mô phỏng**: Các món đồ sẽ được lưu cục bộ và bị mất khi tải lại trang.
+                        </div>
+                    ` : ''}
+                    <form id="add-item-form" class="space-y-4">
+                        
+                        <!-- ID Đồ (Tự động tạo) -->
+                        <div class="bg-gray-50 p-3 rounded-lg border border-gray-200">
+                            <label class="block text-sm font-medium text-gray-700">ID Món đồ (Tự động)</label>
+                            <p class="text-xs text-gray-500 mt-1">${crypto.randomUUID().substring(0, 8)}...</p>
+                        </div>
+
+                        <!-- Ảnh Quần Áo -->
+                        <div>
+                            <label for="image_url" class="block text-sm font-medium text-gray-700">Ảnh Quần Áo (URL hoặc Placeholder)</label>
+                            <input type="url" id="image_url" required class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm focus:ring-indigo-500 focus:border-indigo-500" placeholder="https://placehold.co/200x200/4f46e5/ffffff?text=Item" value="https://placehold.co/200x200/4f46e5/ffffff?text=Item">
+                        </div>
+
+                        <!-- Tên Món Đồ -->
+                        <div>
+                            <label for="name" class="block text-sm font-medium text-gray-700">Tên Món Đồ (Ví dụ: Áo sơ mi kẻ caro)</label>
+                            <input type="text" id="name" required class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm focus:ring-indigo-500 focus:border-indigo-500" placeholder="Áo sơ mi kẻ caro" value="Váy Hoa Cổ V">
+                        </div>
+
+                        <!-- Loại và Màu Sắc -->
+                        <div class="grid grid-cols-2 gap-4">
+                            <div>
+                                <label for="type" class="block text-sm font-medium text-gray-700">Loại (Ví dụ: top, bottom, outerwear)</label>
+                                <select id="type" required class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm focus:ring-indigo-500 focus:border-indigo-500">
+                                    <option value="top">Top (Áo)</option>
+                                    <option value="bottom">Bottom (Quần/Váy)</option>
+                                    <option value="outerwear">Outerwear (Áo khoác)</option>
+                                    <option value="shoes">Shoes (Giày)</option>
+                                    <option value="accessory">Accessory (Phụ kiện)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label for="color" class="block text-sm font-medium text-gray-700">Màu Sắc (Ví dụ: xanh dương)</label>
+                                <input type="text" id="color" required class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm focus:ring-indigo-500 focus:border-indigo-500" placeholder="xanh dương" value="đen, hoa nhí">
+                            </div>
+                        </div>
+
+                        <!-- Tags và Nhiệt độ -->
+                        <div class="grid grid-cols-2 gap-4">
+                            <div>
+                                <label for="tags" class="block text-sm font-medium text-gray-700">Tags (Phân loại AI: casual, formal, sport - cách nhau bằng dấu phẩy)</label>
+                                <input type="text" id="tags" required class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm focus:ring-indigo-500 focus:border-indigo-500" value="casual, summer">
+                            </div>
+                            <div>
+                                <label for="temp_suit" class="block text-sm font-medium text-gray-700">Phù hợp Nhiệt độ (hot/cold - cách nhau bằng dấu phẩy)</label>
+                                <input type="text" id="temp_suit" required class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm focus:ring-indigo-500 focus:border-indigo-500" value="hot">
+                            </div>
+                        </div>
+
+                        <button type="submit" id="add-item-submit-btn" class="w-full flex justify-center py-3 px-4 border border-transparent rounded-lg shadow-md text-base font-medium text-white bg-indigo-600 hover:bg-indigo-700 transition duration-150 mt-6">
+                            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-2" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clip-rule="evenodd" /></svg>
+                            Thêm vào Tủ đồ
+                        </button>
+                    </form>
+                </div>
+            `;
+
+            document.getElementById('add-item-form').onsubmit = (e) => {
+                e.preventDefault();
+                const form = e.target;
+                const newItem = {
+                    imageUrl: form.image_url.value,
+                    name: form.name.value,
+                    type: form.type.value,
+                    color: form.color.value,
+                    tags: form.tags.value.split(',').map(tag => tag.trim()),
+                    temp_suit: form.temp_suit.value.split(',').map(temp => temp.trim()),
+                };
+                saveClothingItem(newItem);
+            };
+        };
+
+        const renderWardrobeView = () => {
+            if (!isAuthReady || !userId) return contentDiv.innerHTML = '<p class="text-center text-red-500 mt-10">Đang chờ xác thực...</p>';
+
+            const mockWarning = isMockMode || userId.includes('temp_local_user') ? `
+                <div class="p-3 mb-6 bg-red-100 text-red-800 rounded-lg border border-red-300">
+                    ⚠️ Chế độ **Mô phỏng/Tạm thời** đang bật. Dữ liệu này chỉ là cục bộ và sẽ biến mất khi tải lại trang nếu không có kết nối Firebase hợp lệ.
+                </div>
+            ` : '';
+
+            contentDiv.innerHTML = `
+                <h2 class="text-3xl font-bold text-gray-800 mb-2">Tủ Đồ Của Tôi (${wardrobeData.length} món)</h2>
+                <p class="text-sm text-gray-600 mb-6">Đây là nơi lưu trữ các món đồ bạn đã thêm, sẵn sàng cho AI sử dụng khi gợi ý.</p>
+                ${mockWarning}
+                <div id="wardrobe-list" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+                    ${wardrobeData.length === 0 ? 
+                        '<p class="col-span-full text-center py-10 text-gray-500 italic">Tủ đồ của bạn đang trống. Hãy thêm món đồ mới để bắt đầu!</p>'
+                        :
+                        wardrobeData.map(item => `
+                            <div class="bg-white rounded-xl shadow-lg overflow-hidden transition duration-300 hover:shadow-xl border border-gray-100">
+                                <img src="${item.imageUrl}" onerror="this.onerror=null;this.src='https://placehold.co/400x300/e0e7ff/4f46e5?text=${item.name.replace(/ /g, '+')}'" alt="${item.name}" class="w-full h-48 object-cover object-center bg-gray-200">
+                                <div class="p-4 space-y-2">
+                                    <div class="flex justify-between items-start">
+                                        <h4 class="text-lg font-semibold text-indigo-800">${item.name}</h4>
+                                        <span class="text-xs font-mono bg-gray-200 px-2 py-0.5 rounded-full">${item.type}</span>
+                                    </div>
+                                    <p class="text-sm text-gray-600">Màu: <span class="font-medium">${item.color}</span></p>
+                                    <div class="flex flex-wrap gap-2">
+                                        ${item.tags.map(tag => `<span class="px-2 py-0.5 text-xs font-medium bg-indigo-100 text-indigo-800 rounded-full">${tag}</span>`).join('')}
+                                        ${item.temp_suit.map(temp => `<span class="px-2 py-0.5 text-xs font-medium bg-pink-100 text-pink-800 rounded-full">${temp.toLowerCase() === 'hot' ? '☀️ Nóng' : '❄️ Lạnh'}</span>`).join('')}
+                                    </div>
+                                    <button onclick="deleteItem('${item.id}')" class="w-full mt-3 py-2 text-sm text-white bg-red-500 hover:bg-red-600 rounded-lg transition duration-150 shadow-md flex items-center justify-center">
+                                        <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm4 0a1 1 0 10-2 0v6a1 1 0 102 0V8z" clip-rule="evenodd" /></svg>
+                                        Xóa
+                                    </button>
+                                </div>
+                            </div>
+                        `).join('')
+                    }
+                </div>
+            `;
+        };
+
+        const renderLogoutView = () => {
+            contentDiv.innerHTML = `
+                <div class="max-w-md mx-auto p-8 bg-white rounded-xl shadow-lg mt-20 text-center">
+                    <h2 class="text-3xl font-bold text-gray-800 mb-6">Bạn có chắc chắn muốn đăng xuất?</h2>
+                    <p class="text-gray-600 mb-8">Bạn sẽ cần đăng nhập lại để xem tủ đồ và nhận gợi ý từ AI.</p>
+                    <button id="confirm-logout-btn" class="w-full py-3 px-4 border border-transparent rounded-lg shadow-md text-sm font-medium text-white bg-red-600 hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500 transition duration-150">
+                        Đăng Xuất Ngay
+                    </button>
+                </div>
+            `;
+            
+            document.getElementById('confirm-logout-btn').onclick = async () => {
+                try {
+                    if (auth && auth.signOut) {
+                        await signOut(auth);
+                        // Xóa dữ liệu UI đã lưu
+                        localStorage.removeItem('smartClosetUserName');
+                        localStorage.removeItem('smartClosetUserEvent');
+                        localStorage.removeItem('smartClosetCity');
+                        localStorage.removeItem('smartClosetUserGender');
+                        localStorage.removeItem('smartClosetUserAge');
+                    } 
+                    showMessage("Đã đăng xuất thành công.", 'info');
+                    setView('login');
+                } catch (error) {
+                    console.error("Lỗi khi đăng xuất:", error);
+                    showMessage("Đăng xuất thất bại.", 'error');
+                }
+            };
+        };
+
+        // Hàm chính để điều khiển render toàn bộ ứng dụng
+        const renderApp = () => {
+            const initialLoading = document.getElementById('loading-initial');
+            if (initialLoading) {
+                initialLoading.style.display = 'none';
+            }
+
+            const isAuthenticated = isAuthReady && !!userId && currentView !== 'login';
+            renderNavBar(isAuthenticated);
+
+            mobileMenu.classList.remove('open');
+
+            if (currentView === 'login') {
+                renderLoginView();
+            } else if (currentView === 'home') {
+                renderHomeView(); 
+            } else if (currentView === 'addItem') {
+                renderAddItemView();
+            } else if (currentView === 'wardrobe') {
+                renderWardrobeView();
+            } else if (currentView === 'logout') {
+                renderLogoutView();
+            } else {
+                setView('login');
+            }
+        };
+
+        // Gắn hàm xóa và setView vào window để gọi từ HTML inline
+        window.deleteItem = deleteClothingItem;
+        window.setView = setView;
+
+        // Bắt đầu ứng dụng
+        window.onload = initFirebase;
+    </script>
+</body>
+</html>
